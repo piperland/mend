@@ -14,8 +14,8 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
       - name: Check formatting
@@ -32,8 +32,8 @@ jobs:
   cross-compile-and-fuzz:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2
         with:
           version: 0.17.1
       - name: Cross-compile supported targets
@@ -60,7 +60,6 @@ jobs:
               .paths = .{ "build.zig", "build.zig.zon", "src" },
           }
           EOF
-          # Convert to relative path for Zig manifest requirement
           REL=$(python3 -c "import os; print(os.path.relpath('${{ github.workspace }}', '/tmp/mend-ci-consumer'))")
           sed -i "s|${{ github.workspace }}|$REL|" /tmp/mend-ci-consumer/build.zig.zon
           cat << 'EOF' > /tmp/mend-ci-consumer/build.zig

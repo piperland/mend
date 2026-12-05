@@ -152,8 +152,8 @@ Note: `StreamRepairer`'s 6.25 KiB figure measures its internal heap allocator pe
 
 ## Platform Compatibility
 
-- **Executed & tested natively**: Linux `x86_64` (Debug, ReleaseSafe, ReleaseFast).
-- **Cross-compilation verified**: Linux `aarch64`, Windows `x86_64`, macOS `aarch64`, macOS `x86_64`, and `wasm32-freestanding` (library module).
+- **Executed & tested natively in CI**: Linux (`ubuntu-latest`), macOS (`macos-latest`), and Windows (`windows-latest`) across `Debug`, `ReleaseSafe`, `ReleaseFast`, and runnable examples.
+- **Cross-compilation verified**: `x86_64-linux`, `aarch64-linux`, `x86_64-windows`, `aarch64-macos`, `x86_64-macos`, and `wasm32-freestanding` (library module).
 
 ## Documentation
 

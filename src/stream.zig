@@ -77,6 +77,7 @@ pub const StreamRepairer = struct {
     wrapper: WrapperKind,
     summary: Summary,
     offset: usize,
+    token_start_offset: usize,
     bom_checked: bool,
     prefix_checked: bool,
     pending_array_comma: bool,
@@ -107,6 +108,7 @@ pub const StreamRepairer = struct {
             .wrapper = .none,
             .summary = .{},
             .offset = 0,
+            .token_start_offset = 0,
             .bom_checked = false,
             .prefix_checked = false,
             .pending_array_comma = false,
@@ -326,9 +328,29 @@ pub const StreamRepairer = struct {
                 .in_markdown_fence_header => {
                     if (try self.pumpFenceHeader(is_eof)) continue else return;
                 },
-                .in_trailing_markdown_fence, .in_trailing_prose => {
-                    // Discard trailing bytes after closing fence / prose wrapper.
-                    self.consume(self.pendingSlice().len);
+                .in_trailing_markdown_fence => {
+                    const tail = self.pendingSlice();
+                    if (std.mem.indexOf(u8, tail, "```") != null) {
+                        return error.TrailingTokens;
+                    }
+                    // Keep up to 2 trailing backticks across chunk boundary to detect split ```.
+                    if (!is_eof and tail.len > 0 and tail[tail.len - 1] == '`') {
+                        const keep: usize = if (tail.len >= 2 and tail[tail.len - 2] == '`') 2 else 1;
+                        self.consume(tail.len - keep);
+                    } else {
+                        self.consume(tail.len);
+                    }
+                    return;
+                },
+                .in_trailing_prose => {
+                    const tail = self.pendingSlice();
+                    for (tail) |b| {
+                        if (b == '{' or b == '[') return error.TrailingTokens;
+                    }
+                    if (std.mem.indexOf(u8, tail, "```") != null) {
+                        return error.TrailingTokens;
+                    }
+                    self.consume(tail.len);
                     return;
                 },
                 .none => {},
@@ -563,10 +585,10 @@ pub const StreamRepairer = struct {
                             if (self.pendingSlice().len < 3 and !is_eof) return;
                             if (self.pendingSlice().len >= 3 and std.mem.eql(u8, self.pendingSlice()[0..3], "```")) {
                                 const start = self.offset;
-                                self.consume(self.pendingSlice().len);
+                                self.consume(3);
                                 try self.recordRepair(.strip_markdown_fence, start, self.offset);
                                 self.sub = .in_trailing_markdown_fence;
-                                return;
+                                continue;
                             }
                         }
                     } else if (self.wrapper == .jsonp) {
@@ -582,10 +604,9 @@ pub const StreamRepairer = struct {
                         }
                     } else if (self.wrapper == .prose) {
                         const start = self.offset;
-                        self.consume(self.pendingSlice().len);
                         try self.recordRepair(.strip_wrapper, start, self.offset);
                         self.sub = .in_trailing_prose;
-                        return;
+                        continue;
                     }
 
                     if (self.opts.ndjson == .array) {
@@ -958,6 +979,7 @@ pub const StreamRepairer = struct {
             }
         }
         if (b < 0x80 and !isIdentStart(b)) return error.ExpectedKey;
+        self.token_start_offset = self.offset;
         try self.emitByte('"');
         self.sub = .in_unquoted_key;
         return true;
@@ -1021,20 +1043,35 @@ pub const StreamRepairer = struct {
                     },
                     'u' => {
                         if (self.pendingSlice().len < 6 and !is_eof) return false;
-                        if (self.pendingSlice().len >= 6 and
-                            isHex(self.pendingSlice()[2]) and
-                            isHex(self.pendingSlice()[3]) and
-                            isHex(self.pendingSlice()[4]) and
-                            isHex(self.pendingSlice()[5]))
-                        {
-                            try self.emitSlice(self.pendingSlice()[0..6]);
-                            self.consume(6);
-                        } else {
-                            const start = self.offset;
-                            try self.emitSlice("\\\\u");
-                            self.consume(2);
-                            try self.recordRepair(.fix_escape, start, self.offset);
+                        if (self.pendingSlice().len >= 6) {
+                            if (parseHex4(self.pendingSlice()[2..6])) |cu| {
+                                if (cu >= 0xD800 and cu <= 0xDBFF) {
+                                    if (self.pendingSlice().len < 12 and !is_eof) return false;
+                                    if (self.pendingSlice().len >= 12 and
+                                        self.pendingSlice()[6] == '\\' and
+                                        self.pendingSlice()[7] == 'u')
+                                    {
+                                        if (parseHex4(self.pendingSlice()[8..12])) |low| {
+                                            if (low >= 0xDC00 and low <= 0xDFFF) {
+                                                try self.emitSlice(self.pendingSlice()[0..12]);
+                                                self.consume(12);
+                                                continue;
+                                            }
+                                        }
+                                    }
+                                    return error.InvalidEscape;
+                                } else if (cu >= 0xDC00 and cu <= 0xDFFF) {
+                                    return error.InvalidEscape;
+                                }
+                                try self.emitSlice(self.pendingSlice()[0..6]);
+                                self.consume(6);
+                                continue;
+                            }
                         }
+                        const start = self.offset;
+                        try self.emitSlice("\\\\u");
+                        self.consume(2);
+                        try self.recordRepair(.fix_escape, start, self.offset);
                     },
                     'x' => {
                         if (self.pendingSlice().len < 4 and !is_eof) return false;
@@ -1146,7 +1183,7 @@ pub const StreamRepairer = struct {
                 cur == '/' or utf8.isJsonWhitespace(cur))
             {
                 try self.emitByte('"');
-                try self.recordRepair(.quote_key, self.offset, self.offset);
+                try self.recordRepair(.quote_key, self.token_start_offset, self.offset);
                 self.sub = .none;
                 self.state = .object_colon;
                 return true;
@@ -1168,7 +1205,7 @@ pub const StreamRepairer = struct {
                 const dec = utf8.decode(self.pendingSlice()) catch return error.InvalidUtf8;
                 if (utf8.isNonstandardWhitespace(dec.cp) or utf8.classifyTypographicQuote(dec.cp) != null) {
                     try self.emitByte('"');
-                    try self.recordRepair(.quote_key, self.offset, self.offset);
+                    try self.recordRepair(.quote_key, self.token_start_offset, self.offset);
                     self.sub = .none;
                     self.state = .object_colon;
                     return true;
@@ -1179,7 +1216,7 @@ pub const StreamRepairer = struct {
         }
         if (is_eof) {
             try self.emitByte('"');
-            try self.recordRepair(.quote_key, self.offset, self.offset);
+            try self.recordRepair(.quote_key, self.token_start_offset, self.offset);
             self.sub = .none;
             self.state = .object_colon;
             return true;
@@ -1517,10 +1554,23 @@ pub const StreamRepairer = struct {
     }
 };
 
+inline fn hexVal(b: u8) ?u16 {
+    if (b >= '0' and b <= '9') return b - '0';
+    if (b >= 'a' and b <= 'f') return b - 'a' + 10;
+    if (b >= 'A' and b <= 'F') return b - 'A' + 10;
+    return null;
+}
+
+inline fn parseHex4(s: []const u8) ?u16 {
+    const a = hexVal(s[0]) orelse return null;
+    const b = hexVal(s[1]) orelse return null;
+    const c = hexVal(s[2]) orelse return null;
+    const d = hexVal(s[3]) orelse return null;
+    return (a << 12) | (b << 8) | (c << 4) | d;
+}
+
 inline fn isHex(b: u8) bool {
-    return (b >= '0' and b <= '9') or
-        (b >= 'a' and b <= 'f') or
-        (b >= 'A' and b <= 'F');
+    return hexVal(b) != null;
 }
 
 inline fn isIdentStart(b: u8) bool {

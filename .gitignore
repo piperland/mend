@@ -1,0 +1,7 @@
+.agent/
+.zig-cache/
+zig-out/
+*.tar.gz
+*.tar.xz
+*.zip
+.DS_Store

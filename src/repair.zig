@@ -587,6 +587,11 @@ const Engine = struct {
                     if (self.wrapper == .markdown_fence) {
                         if (self.pos + 3 <= self.input.len and std.mem.eql(u8, self.input[self.pos .. self.pos + 3], "```")) {
                             const start = self.pos;
+                            const after_close = self.pos + 3;
+                            // Reject ambiguous multi-block fenced outputs rather than silently discarding a second payload.
+                            if (std.mem.indexOf(u8, self.input[after_close..], "```") != null) {
+                                return error.TrailingTokens;
+                            }
                             self.pos = self.input.len;
                             try self.recordRepair(.strip_markdown_fence, start, self.pos);
                             if (self.ndjson_wrapped) try self.emitByte(']');
@@ -610,6 +615,10 @@ const Engine = struct {
                         }
                     } else if (self.wrapper == .prose) {
                         const start = self.pos;
+                        // Reject ambiguous trailing prose containing another JSON container or code fence.
+                        if (containsContainerOrFence(self.input[start..])) {
+                            return error.TrailingTokens;
+                        }
                         self.pos = self.input.len;
                         try self.recordRepair(.strip_wrapper, start, self.pos);
                         if (self.ndjson_wrapped) try self.emitByte(']');
@@ -904,21 +913,37 @@ const Engine = struct {
                 try self.recordRepair(.fix_escape, start, self.pos);
             },
             'u' => {
-                if (self.pos + 5 <= self.input.len and
-                    isHex(self.input[self.pos + 1]) and
-                    isHex(self.input[self.pos + 2]) and
-                    isHex(self.input[self.pos + 3]) and
-                    isHex(self.input[self.pos + 4]))
-                {
-                    try self.emitByte('\\');
-                    try self.emitSlice(self.input[self.pos .. self.pos + 5]);
-                    self.pos += 5;
-                } else {
-                    // Preserve data deterministically by escaping the backslash.
-                    try self.emitSlice("\\\\u");
-                    self.pos += 1;
-                    try self.recordRepair(.fix_escape, start, self.pos);
+                if (self.pos + 5 <= self.input.len) {
+                    if (parseHex4(self.input[self.pos + 1 .. self.pos + 5])) |cu| {
+                        if (cu >= 0xD800 and cu <= 0xDBFF) {
+                            // High surrogate must pair with a low surrogate \uDC00..\uDFFF.
+                            if (self.pos + 11 <= self.input.len and
+                                self.input[self.pos + 5] == '\\' and
+                                self.input[self.pos + 6] == 'u')
+                            {
+                                if (parseHex4(self.input[self.pos + 7 .. self.pos + 11])) |low| {
+                                    if (low >= 0xDC00 and low <= 0xDFFF) {
+                                        try self.emitByte('\\');
+                                        try self.emitSlice(self.input[self.pos .. self.pos + 11]);
+                                        self.pos += 11;
+                                        return;
+                                    }
+                                }
+                            }
+                            return error.InvalidEscape;
+                        } else if (cu >= 0xDC00 and cu <= 0xDFFF) {
+                            return error.InvalidEscape;
+                        }
+                        try self.emitByte('\\');
+                        try self.emitSlice(self.input[self.pos .. self.pos + 5]);
+                        self.pos += 5;
+                        return;
+                    }
                 }
+                // Preserve non-hex \u data deterministically by escaping the backslash.
+                try self.emitSlice("\\\\u");
+                self.pos += 1;
+                try self.recordRepair(.fix_escape, start, self.pos);
             },
             'x' => {
                 if (self.pos + 3 <= self.input.len and
@@ -1227,10 +1252,31 @@ const Engine = struct {
     }
 };
 
+inline fn hexVal(b: u8) ?u16 {
+    if (b >= '0' and b <= '9') return b - '0';
+    if (b >= 'a' and b <= 'f') return b - 'a' + 10;
+    if (b >= 'A' and b <= 'F') return b - 'A' + 10;
+    return null;
+}
+
+inline fn parseHex4(s: []const u8) ?u16 {
+    const a = hexVal(s[0]) orelse return null;
+    const b = hexVal(s[1]) orelse return null;
+    const c = hexVal(s[2]) orelse return null;
+    const d = hexVal(s[3]) orelse return null;
+    return (a << 12) | (b << 8) | (c << 4) | d;
+}
+
 inline fn isHex(b: u8) bool {
-    return (b >= '0' and b <= '9') or
-        (b >= 'a' and b <= 'f') or
-        (b >= 'A' and b <= 'F');
+    return hexVal(b) != null;
+}
+
+fn containsContainerOrFence(s: []const u8) bool {
+    if (std.mem.indexOf(u8, s, "```") != null) return true;
+    for (s) |b| {
+        if (b == '{' or b == '[') return true;
+    }
+    return false;
 }
 
 inline fn isIdentStart(b: u8) bool {

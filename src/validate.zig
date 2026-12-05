@@ -201,10 +201,18 @@ fn scanString(input: []const u8, start: usize) ?usize {
                 '"', '\\', '/', 'b', 'f', 'n', 'r', 't' => i += 1,
                 'u' => {
                     if (i + 5 > input.len) return null;
-                    inline for (1..5) |k| {
-                        if (!isHexDigit(input[i + k])) return null;
-                    }
+                    const cu = parseHex4(input[i + 1 .. i + 5]) orelse return null;
                     i += 5;
+                    if (cu >= 0xD800 and cu <= 0xDBFF) {
+                        // High surrogate must be followed immediately by \uDC00..\uDFFF
+                        if (i + 6 > input.len or input[i] != '\\' or input[i + 1] != 'u') return null;
+                        const low = parseHex4(input[i + 2 .. i + 6]) orelse return null;
+                        if (low < 0xDC00 or low > 0xDFFF) return null;
+                        i += 6;
+                    } else if (cu >= 0xDC00 and cu <= 0xDFFF) {
+                        // Unpaired low surrogate
+                        return null;
+                    }
                 },
                 else => return null,
             }
@@ -253,10 +261,19 @@ fn scanNumber(input: []const u8, start: usize) ?usize {
     return i;
 }
 
-inline fn isHexDigit(b: u8) bool {
-    return (b >= '0' and b <= '9') or
-        (b >= 'a' and b <= 'f') or
-        (b >= 'A' and b <= 'F');
+inline fn hexVal(b: u8) ?u16 {
+    if (b >= '0' and b <= '9') return b - '0';
+    if (b >= 'a' and b <= 'f') return b - 'a' + 10;
+    if (b >= 'A' and b <= 'F') return b - 'A' + 10;
+    return null;
+}
+
+inline fn parseHex4(s: []const u8) ?u16 {
+    const a = hexVal(s[0]) orelse return null;
+    const b = hexVal(s[1]) orelse return null;
+    const c = hexVal(s[2]) orelse return null;
+    const d = hexVal(s[3]) orelse return null;
+    return (a << 12) | (b << 8) | (c << 4) | d;
 }
 
 test "validate accepts valid RFC 8259 JSON" {

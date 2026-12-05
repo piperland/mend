@@ -13,7 +13,7 @@ Deterministic syntactic fixes that do not guess intent or strip surrounding pros
 - **Unquoted Object Keys** (`quote_key`): Wraps bare identifier/Unicode object keys in `"..."`.
 - **Single & Typographic Quotes** (`normalize_quote`): Converts `'...'`, `“...”`, `‘...’`, `«...»`, `„...‟`, `‚...‛` delimiters to `"..."` and escapes literal inner `"`.
 - **Control Characters in Strings** (`escape_control_char`): Escapes raw `0x00..0x1F` inside strings (`\n`, `\r`, `\t`, `\b`, `\f`, `\u00XX`).
-- **Escape Recovery** (`fix_escape`): Converts `\'` to `'`, `\xHH` to `\u00HH`, and deterministically escapes invalid `\u` / unknown `\c` sequences as `\\u` / `\\c` so no data is silently dropped.
+- **Escape Recovery** (`fix_escape`): Converts `\'` to `'`, `\xHH` to `\u00HH`, validates UTF-16 surrogate pairs (`\uD800..DBFF` paired with `\uDC00..DFFF`, rejecting unpaired surrogates with `error.InvalidEscape`), and deterministically escapes non-hex `\u` / unknown `\c` sequences as `\\u` / `\\c` so no data is silently dropped.
 - **Trailing & Missing Commas** (`remove_trailing_comma`, `insert_missing_comma`): Drops trailing commas before `}` or `]`, and inserts missing commas between consecutive object members or array elements.
 - **Missing Colons** (`insert_missing_colon`): Inserts `:` after an object key only when the immediately following token unambiguously begins a JSON value.
 - **Numeric Normalization** (`normalize_number`): Preserves exact numeric values while normalizing `+42` -> `42`, `.5` -> `0.5`, `5.` -> `5.0`, and redundant leading zeros (`007` -> `7`, `-00.5` -> `-0.5`).
@@ -22,7 +22,7 @@ Deterministic syntactic fixes that do not guess intent or strip surrounding pros
 Enables all conservative rules plus:
 
 - **Markdown Code Fences** (`strip_markdown_fence`): Extracts JSON from ` ```json ... ``` ` or ` ``` ... ``` `, stripping surrounding LLM prose.
-- **Explicit Wrappers** (`strip_wrapper`): Strips JSONP wrappers (`callback({...});`) and leading/trailing prose surrounding a clear root `{...}` or `[...]`.
+- **Explicit Wrappers** (`strip_wrapper`): Strips JSONP wrappers (`callback({...});`) and leading/trailing prose surrounding a single unambiguous root `{...}` or `[...]`. If trailing prose or Markdown contains another `{`, `[`, or ` ``` ` block, `mend` returns `error.TrailingTokens` instead of silently discarding a second payload.
 - **Python Literals** (`convert_python_literal`): Converts `True` -> `true`, `False` -> `false`, `None` -> `null`.
 - **Unquoted String Values** (`quote_value`): Wraps bare unquoted values (bounded by `,`, `}`, `]`, newline, or comment) in `"..."`.
 - **String Concatenation** (`concatenate_string`): Merges adjacent strings joined by `+` (`"a" + "b"` -> `"ab"`).

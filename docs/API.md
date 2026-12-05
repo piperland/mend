@@ -48,6 +48,7 @@ pub const StreamRepairer = struct {
 ```
 - `feed(chunk)` accepts arbitrary byte chunks without prematurely closing open strings or containers.
 - `finish()` signals EOF, flushes pending lookahead tokens, and performs structural completion only when `opts.allow_truncation == true`.
+- **Error & partial-output contract**: `StreamRepairer` writes repaired bytes eagerly to `writer` to keep memory bounded. If a later `feed()` or `finish()` call returns an error, partial bytes may already have been emitted to `writer`. Callers **must not** treat streamed output as a valid, complete JSON document until `finish()` succeeds.
 - Independent `StreamRepairer` instances share no global state and are safe for concurrent use across threads.
 
 ## Types

@@ -8,7 +8,13 @@
 - **Node.js**: v18.20.4 (`jsonrepair` 3.15.0)
 - **Python**: 3.11.2 (`json-repair` 0.64.10)
 
-All timings exclude process startup and measure in-process execution loops. Allocation counts and peak live bytes for Zig are measured via a custom `CountingAllocator`.
+All timings exclude process startup and measure in-process execution loops. Allocation counts and peak live bytes for Zig are measured via a custom `CountingAllocator` and represent **library-internal heap allocator consumption** (not total OS process RSS, which also includes the executable image, caller stack buffers such as the 4 KiB writer buffer, and runtime overhead).
+
+### Cross-Language Comparability Notes
+
+- **`mend` (`repairWithOptions`)**: Validates already-valid UTF-8 JSON in a single pass and returns a byte-preserved duplicate; on malformed JSON, performs direct byte-to-byte repair without constructing an AST.
+- **Node.js `jsonrepair` 3.15.0**: Performs direct string-to-string repair without AST construction or a separate `JSON.parse` validation pass.
+- **Python `json-repair` 0.64.10 (`repair_json`)**: Parses input into Python objects (via `json.loads()` on valid JSON or its repair parser on malformed JSON) and re-serializes via `json.dumps()`. Its timings therefore include full object materialization and serialization overhead absent from `mend` and Node.js `jsonrepair`.
 
 ## Reproduction Commands
 
@@ -23,7 +29,7 @@ python3 bench/compare.py
 
 ## Native Zig Scaling (128 B – 100 MiB)
 
-| Workload | 128 B | 1 KiB | 10 KiB | 100 KiB | 1 MiB | 10 MiB | 100 MiB | Allocs/op (100 MiB) | Peak RAM (100 MiB) |
+| Workload | 128 B | 1 KiB | 10 KiB | 100 KiB | 1 MiB | 10 MiB | 100 MiB | Allocs/op (100 MiB) | Internal Allocator Peak (100 MiB) |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `mend` valid fast path | 534.2 MiB/s | 629.6 MiB/s | 656.9 MiB/s | 520.1 MiB/s | 522.4 MiB/s | 466.8 MiB/s | 470.1 MiB/s | 1 | 100.0 MiB |
 | `std.json.Scanner.validate` | 406.8 MiB/s | 446.6 MiB/s | 458.1 MiB/s | 381.3 MiB/s | 440.5 MiB/s | 439.3 MiB/s | 443.0 MiB/s | 1 | 129 B |

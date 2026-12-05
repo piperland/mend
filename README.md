@@ -95,7 +95,7 @@ const summary = try stream.finish();
 - `mend.repair(allocator, input)` returns a caller-owned `[]u8` allocated with `allocator`.
 - `mend.repairWithOptions(allocator, input, options)` returns a `mend.Result`; call `res.deinit()` to free both `output` and `diagnostics`.
 - `mend.repairToWriter(allocator, input, writer, options)` writes directly to `*std.Io.Writer` and uses **zero heap allocations** on the valid-JSON fast path.
-- `mend.StreamRepairer` owns only its bounded internal stack, lookahead buffer, and optional diagnostics; call `stream.deinit()` to release them.
+- `mend.StreamRepairer` owns only its bounded internal stack, lookahead buffer, and optional diagnostics; call `stream.deinit()` to release them. Because bytes are streamed eagerly to `writer`, partial bytes may already be written before a later `feed()` or `finish()` error—never treat streamed output as a valid complete JSON document until `finish()` returns successfully.
 - All resource-limit violations and unrepairable inputs return typed errors in `mend.Error` (`MaxDepthExceeded`, `InputTooLarge`, `OutputTooLarge`, `MaxRepairsExceeded`, `StreamBufferExceeded`, `InvalidUtf8`, `UnexpectedEndOfInput`, etc.) rather than panicking.
 
 ## Supported Repair Classes
@@ -126,7 +126,8 @@ const summary = try stream.finish();
 - Missing object values (e.g. `{"a": 1, "b":}` or `{"a": 1, "b"` at EOF).
 - Truncated numeric exponents (`1e`, `1e+`) or bare signs/dots (`-`, `.`, `1.2.3`).
 - Invalid UTF-8 byte sequences (overlong encodings, UTF-8 surrogates, invalid lead/continuation bytes).
-- Truncated backslash escape at EOF (`"abc\`).
+- Truncated backslash escape at EOF (`"abc\`) or unpaired UTF-16 surrogate escapes (`\uD800`, `\uDC00`).
+- Ambiguous multi-payload prose or multiple fenced JSON blocks (e.g. `Option 1: {"a": 1} Option 2: {"b": 2}` or `Note [1]: {"a": 1}`).
 - JavaScript non-JSON identifiers (`undefined`, `NaN`, `Infinity`) in conservative mode.
 
 See [docs/SPEC.md](docs/SPEC.md) for the complete repair policy specification.
@@ -139,7 +140,7 @@ See [docs/SPEC.md](docs/SPEC.md) for the complete repair policy specification.
 
 Measured on Linux x86_64 (Intel Xeon Platinum 8481C, Zig 0.17.1 `-Doptimize=ReleaseFast`) on a 1 MiB fixture:
 
-| Implementation | Valid JSON (1 MiB) | Malformed JSON (1 MiB) | Peak RAM (100 MiB Stream) |
+| Implementation | Valid JSON (1 MiB) | Malformed JSON (1 MiB) | Internal Allocator Peak (100 MiB Stream) |
 | --- | --- | --- | --- |
 | `mend` (fast path / whole-input) | 522.4 MiB/s (1.91 ms) | 157.1 MiB/s (6.36 ms) | — |
 | `mend` (`StreamRepairer`, 4 KiB chunks) | — | 165.1 MiB/s (6.06 ms) | 6.25 KiB |
@@ -147,7 +148,7 @@ Measured on Linux x86_64 (Intel Xeon Platinum 8481C, Zig 0.17.1 `-Doptimize=Rele
 | Python `json-repair` 0.64.10 | 45.4 MiB/s (22.01 ms) | 0.7 MiB/s (1,522 ms) | — |
 | Node.js `jsonrepair` 3.15.0 | 9.5 MiB/s (105.53 ms) | 0.2 MiB/s (6,295 ms) | — |
 
-See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full 128 B – 100 MiB tables, fixture hashes, and reproduction commands.
+Note: `StreamRepairer`'s 6.25 KiB figure measures its internal heap allocator peak via `CountingAllocator` (excluding caller stack buffers and OS process RSS). Python `json-repair` parses into Python objects and re-serializes via `json.dumps()`, whereas `mend` and Node.js `jsonrepair` perform direct byte/string repair without AST materialization. See [docs/BENCHMARKS.md](docs/BENCHMARKS.md) for full 128 B – 100 MiB tables, methodology, fixture hashes, and reproduction commands.
 
 ## Platform Compatibility
 
